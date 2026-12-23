@@ -81,7 +81,7 @@ The product key itself is saved separately as `LaptopCheck-WindowsKey.txt` on th
 
 - **Battery**: full charge capacity divided by design capacity. 80 % or more is good, below 50 % means replace.
 - **Storage**: 100 minus the wear reported by the drive, reduced for reallocated, unstable or unreadable sectors. A drive that predicts its own failure, corrupts data or has unreadable blocks scores 0.
-- **Other tests**: 100, minus 10 for every warning and 40 for every error.
+- **Other tests**: 100, minus 10 for every warning and 40 for every error. The same deduction is the upper limit for the battery and storage scores.
 - **Overall health**: the average of the tests that produced a score. If any test ends in ERROR, the verdict is `PROBLEMS FOUND` regardless of the percentage.
 
 ## About the license check

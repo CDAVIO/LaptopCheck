@@ -91,7 +91,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 
-namespace LaptopCheckEngineV1
+namespace LaptopCheckEngineV2
 {
     public static class Cpu
     {
@@ -576,7 +576,8 @@ namespace LaptopCheckEngineV1
             }
         }
 
-        // Records from the default microphone and returns the peak level in percent, or -1.
+        // Records from the default microphone and returns the peak level in
+        // hundredths of a percent (0 to 10000), or -1.
         public static int RecordPeak(string path, int milliseconds)
         {
             Failure = null;
@@ -589,6 +590,8 @@ namespace LaptopCheckEngineV1
             }
             try
             {
+                // 16-bit gives a usable noise floor; the 8-bit default stays if this is refused.
+                mciSendStringW("set " + alias + " time format ms bitspersample 16 channels 1 samplespersec 44100 bytespersec 88200 alignment 2", null, 0, IntPtr.Zero);
                 rc = mciSendStringW("record " + alias, null, 0, IntPtr.Zero);
                 if (rc != 0)
                 {
@@ -636,7 +639,7 @@ namespace LaptopCheckEngineV1
                             if (v > peak) peak = v;
                         }
                     }
-                    return (int)Math.Round(peak * 100.0);
+                    return (int)Math.Round(peak * 10000.0);
                 }
                 pos = body + size + (size % 2);
             }
@@ -707,8 +710,10 @@ function Complete-LCSection {
     elseif ($s.Warn -gt 0) { $s.Status = 'WARNING'; $color = 'Yellow' }
     elseif ($s.Ok -eq 0 -and $s.Skip -gt 0) { $s.Status = 'SKIPPED'; $color = 'DarkGray' }
     else { $s.Status = 'COMPLETED'; $color = 'Green' }
+    $byStatus = [math]::Max(0, 100 - (10 * $s.Warn) - (40 * $s.Err))
     if (-not $s.Scored -or $s.Status -eq 'SKIPPED') { $Score = $null }
-    elseif ($null -eq $Score) { $Score = [math]::Max(0, 100 - (10 * $s.Warn) - (40 * $s.Err)) }
+    elseif ($null -eq $Score) { $Score = $byStatus }
+    else { $Score = [math]::Min([double]$Score, $byStatus) }
     if ($null -ne $Score) { $Score = [int][math]::Max(0, [math]::Min(100, [math]::Round([double]$Score))) }
     $s.Score = $Score
     $s.Detail = $Detail
@@ -857,7 +862,7 @@ function Add-LCMissing {
 }
 
 function Initialize-LCEngine {
-    if ('LaptopCheckEngineV1.Cpu' -as [type]) { return $true }
+    if ('LaptopCheckEngineV2.Cpu' -as [type]) { return $true }
     try {
         Add-Type -TypeDefinition $script:LCEngineSource -Language CSharp -ErrorAction Stop
         return $true
@@ -1340,9 +1345,9 @@ function Test-LCProcessor {
 
     $perf = New-Object System.Collections.ArrayList
     $maxTemp = $idleTemp
-    [LaptopCheckEngineV1.Cpu]::Start($threads, $seconds)
+    [LaptopCheckEngineV2.Cpu]::Start($threads, $seconds)
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    while ([LaptopCheckEngineV1.Cpu]::Running -gt 0) {
+    while ([LaptopCheckEngineV2.Cpu]::Running -gt 0) {
         Start-Sleep -Milliseconds 900
         $p = @(Get-LCCim Win32_PerfFormattedData_Counters_ProcessorInformation -Filter "Name='_Total'")[0]
         $pp = 0
@@ -1354,11 +1359,11 @@ function Test-LCProcessor {
         if ($pp -gt 0 -and $nominal -gt 0) { $text += '   {0:N2} GHz' -f ($nominal * $pp / 100000) }
         if ($null -ne $t) { $text += '   {0} C' -f $t }
         Show-LCProgress $text
-        if ($sw.Elapsed.TotalSeconds -gt ($seconds + 45)) { [LaptopCheckEngineV1.Cpu]::Stop(); Start-Sleep -Seconds 2; break }
+        if ($sw.Elapsed.TotalSeconds -gt ($seconds + 45)) { [LaptopCheckEngineV2.Cpu]::Stop(); Start-Sleep -Seconds 2; break }
     }
     Clear-LCProgress
-    $errors = [LaptopCheckEngineV1.Cpu]::Errors
-    $iterations = [LaptopCheckEngineV1.Cpu]::Iterations
+    $errors = [LaptopCheckEngineV2.Cpu]::Errors
+    $iterations = [LaptopCheckEngineV2.Cpu]::Iterations
     $elapsed = [math]::Max(1, $sw.Elapsed.TotalSeconds)
 
     if ($errors -gt 0) {
@@ -1412,7 +1417,7 @@ function Test-LCMemory {
         $maker = ([string]$m.Manufacturer).Trim()
         $part = ([string]$m.PartNumber).Trim()
         if ($maker -and $maker -notmatch '^(Unknown|Undefined|0+)$') { $parts += $maker }
-        if ($part) { $parts += $part }
+        if ($part -and $part -notmatch '^(None|Unknown|Undefined)$') { $parts += $part }
         $slot = ([string]$m.DeviceLocator).Trim()
         if (-not $slot) { $slot = 'Module' }
         Add-LCInfo $slot ($parts -join ', ')
@@ -1450,17 +1455,17 @@ function Test-LCMemory {
     if ($script:LCOpt.Full) { $passes = 4 }
     Out-LC ('  Testing {0} of free memory, {1} pass(es), 6 patterns per pass...' -f (Format-LCBytes $target), $passes) 'DarkGray'
 
-    [LaptopCheckEngineV1.Mem]::Start([int64]$target, $passes)
+    [LaptopCheckEngineV2.Mem]::Start([int64]$target, $passes)
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    while ([LaptopCheckEngineV1.Mem]::Done -eq 0) {
+    while ([LaptopCheckEngineV2.Mem]::Done -eq 0) {
         Start-Sleep -Milliseconds 400
-        Show-LCProgress ('Memory test {0} %' -f [LaptopCheckEngineV1.Mem]::Percent)
-        if ($sw.Elapsed.TotalMinutes -gt 60) { [LaptopCheckEngineV1.Mem]::Stop() }
+        Show-LCProgress ('Memory test {0} %' -f [LaptopCheckEngineV2.Mem]::Percent)
+        if ($sw.Elapsed.TotalMinutes -gt 60) { [LaptopCheckEngineV2.Mem]::Stop() }
     }
     Clear-LCProgress
-    $tested = [LaptopCheckEngineV1.Mem]::TestedBytes
-    $errors = [LaptopCheckEngineV1.Mem]::Errors
-    $failure = [LaptopCheckEngineV1.Mem]::Failure
+    $tested = [LaptopCheckEngineV2.Mem]::TestedBytes
+    $errors = [LaptopCheckEngineV2.Mem]::Errors
+    $failure = [LaptopCheckEngineV2.Mem]::Failure
     [GC]::Collect()
 
     if ($errors -gt 0) {
@@ -1634,7 +1639,9 @@ function Test-LCStorage {
             Add-LCCheck WARN ('Drive {0} reported media errors' -f $n) ('{0:N0} uncorrected read error(s)' -f [double]$rel.ReadErrorsUncorrected)
             $health -= 20; $bad = $true
         }
-        if ($temp -ge 70 -and $temp -lt 120) {
+        $hot = 70
+        if ($bus -eq 'NVMe') { $hot = 80 }
+        if ($temp -ge $hot -and $temp -lt 120) {
             Add-LCCheck WARN ('Drive {0} runs hot' -f $n) ('{0} C' -f $temp)
             $bad = $true
         }
@@ -1690,21 +1697,21 @@ function Test-LCStorage {
             $file = Join-Path $dir ('LaptopCheck-{0}.tmp' -f [guid]::NewGuid().ToString('N'))
             Out-LC ('  Writing, reading and verifying a {0} test file...' -f (Format-LCBytes $size)) 'DarkGray'
             try {
-                [LaptopCheckEngineV1.Disk]::StartFileTest($file, [int64]$size)
+                [LaptopCheckEngineV2.Disk]::StartFileTest($file, [int64]$size)
                 $sw = [System.Diagnostics.Stopwatch]::StartNew()
-                while ([LaptopCheckEngineV1.Disk]::Done -eq 0) {
+                while ([LaptopCheckEngineV2.Disk]::Done -eq 0) {
                     Start-Sleep -Milliseconds 400
-                    Show-LCProgress ('Read/write test {0} %' -f [LaptopCheckEngineV1.Disk]::Percent)
-                    if ($sw.Elapsed.TotalMinutes -gt 30) { [LaptopCheckEngineV1.Disk]::Stop() }
+                    Show-LCProgress ('Read/write test {0} %' -f [LaptopCheckEngineV2.Disk]::Percent)
+                    if ($sw.Elapsed.TotalMinutes -gt 30) { [LaptopCheckEngineV2.Disk]::Stop() }
                 }
                 Clear-LCProgress
             }
             finally { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
-            $failure = [LaptopCheckEngineV1.Disk]::Failure
-            $verify = [LaptopCheckEngineV1.Disk]::VerifyErrors
-            $w = [LaptopCheckEngineV1.Disk]::WriteMBps
-            $r = [LaptopCheckEngineV1.Disk]::ReadMBps
-            $code = [LaptopCheckEngineV1.Disk]::LastError
+            $failure = [LaptopCheckEngineV2.Disk]::Failure
+            $verify = [LaptopCheckEngineV2.Disk]::VerifyErrors
+            $w = [LaptopCheckEngineV2.Disk]::WriteMBps
+            $r = [LaptopCheckEngineV2.Disk]::ReadMBps
+            $code = [LaptopCheckEngineV2.Disk]::LastError
             if ($verify -gt 0) {
                 Add-LCCheck ERROR 'Read/write test failed' ('{0} block(s) read back with different data. The drive corrupts data.' -f $verify)
                 $worst = 0
@@ -1743,30 +1750,30 @@ function Test-LCStorage {
                 $limit = [int]($script:LCOpt.ScanMinutes * 60)
                 Out-LC ('  Surface scan of {0} ({1}). Press Esc to skip.' -f ([string]$pd.FriendlyName).Trim(), (Format-LCCapacity $bytes)) 'DarkGray'
                 Clear-LCKeys
-                [LaptopCheckEngineV1.Disk]::StartSurfaceScan($device, $bytes, $limit)
+                [LaptopCheckEngineV2.Disk]::StartSurfaceScan($device, $bytes, $limit)
                 $skipped = $false
-                while ([LaptopCheckEngineV1.Disk]::Done -eq 0) {
+                while ([LaptopCheckEngineV2.Disk]::Done -eq 0) {
                     Start-Sleep -Milliseconds 500
-                    Show-LCProgress ('Surface scan {0} %   {1} read   {2:N0} MB/s   bad blocks: {3}' -f [LaptopCheckEngineV1.Disk]::Percent, (Format-LCBytes ([LaptopCheckEngineV1.Disk]::BytesDone)), [LaptopCheckEngineV1.Disk]::ReadMBps, [LaptopCheckEngineV1.Disk]::BadBlocks)
-                    if ($script:LCOpt.Interactive -and (Test-LCKey Escape)) { $skipped = $true; [LaptopCheckEngineV1.Disk]::Stop() }
+                    Show-LCProgress ('Surface scan {0} %   {1} read   {2:N0} MB/s   bad blocks: {3}' -f [LaptopCheckEngineV2.Disk]::Percent, (Format-LCCapacity ([LaptopCheckEngineV2.Disk]::BytesDone)), [LaptopCheckEngineV2.Disk]::ReadMBps, [LaptopCheckEngineV2.Disk]::BadBlocks)
+                    if ($script:LCOpt.Interactive -and (Test-LCKey Escape)) { $skipped = $true; [LaptopCheckEngineV2.Disk]::Stop() }
                 }
                 Clear-LCProgress
-                $done = [LaptopCheckEngineV1.Disk]::BytesDone
-                $badBlocks = [LaptopCheckEngineV1.Disk]::BadBlocks
-                $failure = [LaptopCheckEngineV1.Disk]::Failure
-                $speed = [LaptopCheckEngineV1.Disk]::ReadMBps
+                $done = [LaptopCheckEngineV2.Disk]::BytesDone
+                $badBlocks = [LaptopCheckEngineV2.Disk]::BadBlocks
+                $failure = [LaptopCheckEngineV2.Disk]::Failure
+                $speed = [LaptopCheckEngineV2.Disk]::ReadMBps
                 $title = 'Surface scan'
                 if ($internal.Count -gt 1) { $title = 'Surface scan, drive {0}' -f $m }
                 if ($badBlocks -gt 0) {
-                    Add-LCCheck ERROR ('{0} found unreadable areas' -f $title) ('{0} unreadable block(s) of 4 MB, first at {1}' -f $badBlocks, (Format-LCBytes ([LaptopCheckEngineV1.Disk]::FirstBadOffset)))
+                    Add-LCCheck ERROR ('{0} found unreadable areas' -f $title) ('{0} unreadable block(s) of 4 MB, first at {1}' -f $badBlocks, (Format-LCCapacity ([LaptopCheckEngineV2.Disk]::FirstBadOffset)))
                     $worst = 0
                 }
                 elseif ($failure) { Add-LCCheck WARN ('{0} could not run' -f $title) $failure }
-                elseif ($done -ge ($bytes - 8MB)) { Add-LCCheck OK ('{0} passed' -f $title) ('Every block readable, {0} at {1:N0} MB/s' -f (Format-LCBytes $done), $speed) }
+                elseif ($done -ge ($bytes - 8MB)) { Add-LCCheck OK ('{0} passed' -f $title) ('Every block readable, {0} at {1:N0} MB/s' -f (Format-LCCapacity $done), $speed) }
                 else {
                     $why = 'time limit reached'
                     if ($skipped) { $why = 'skipped by user' }
-                    Add-LCCheck OK ('{0} partial' -f $title) ('{0} of {1} read without errors ({2})' -f (Format-LCBytes $done), (Format-LCBytes $bytes), $why)
+                    Add-LCCheck OK ('{0} partial' -f $title) ('{0} of {1} read without errors ({2})' -f (Format-LCCapacity $done), (Format-LCCapacity $bytes), $why)
                 }
             }
         }
@@ -2249,7 +2256,7 @@ function Test-LCAudio {
             try { Add-Type -AssemblyName System.Windows.Extensions -ErrorAction Stop } catch { }
             $player = New-Object System.Media.SoundPlayer
             if ($script:LC.Engine) {
-                $bytes = [LaptopCheckEngineV1.Audio]::BuildTestTone()
+                $bytes = [LaptopCheckEngineV2.Audio]::BuildTestTone()
                 $player.Stream = New-Object System.IO.MemoryStream (, $bytes)
             }
             else { $player.SoundLocation = Join-Path $env:WINDIR 'Media\Alarm01.wav' }
@@ -2277,15 +2284,16 @@ function Test-LCAudio {
         Out-LC '  Recording...' 'DarkGray'
         $wav = Join-Path $env:TEMP ('LaptopCheck-mic-{0}.wav' -f $PID)
         $peak = -1
-        try { $peak = [LaptopCheckEngineV1.Audio]::RecordPeak($wav, 4000) } catch { }
+        try { $peak = [LaptopCheckEngineV2.Audio]::RecordPeak($wav, 4000) } catch { }
         Remove-Item -LiteralPath $wav -Force -ErrorAction SilentlyContinue
         if ($peak -lt 0) {
-            $why = [string][LaptopCheckEngineV1.Audio]::Failure
+            $why = [string][LaptopCheckEngineV2.Audio]::Failure
             if (-not $why) { $why = 'The recording failed' }
             Add-LCCheck WARN 'Microphone test could not record' $why
         }
-        elseif ($peak -ge 3) { Add-LCCheck OK 'Microphone test passed' ('Sound recorded, peak level {0} %' -f $peak) }
-        else { Add-LCCheck WARN 'Microphone recorded silence' 'No sound was picked up. Check the microphone privacy setting and the mute key, then run again.' }
+        elseif ($peak -ge 200) { Add-LCCheck OK 'Microphone test passed' ('Sound recorded, peak level {0:N0} %' -f ($peak / 100)) }
+        elseif ($peak -ge 1) { Add-LCCheck OK 'Microphone works' ('The microphone is live; only quiet background sound was recorded (peak level {0:N2} %)' -f ($peak / 100)) }
+        else { Add-LCCheck WARN 'Microphone recorded silence' 'The recording is completely silent. The microphone is muted or blocked in Settings > Privacy > Microphone.' }
     }
     Complete-LCSection -Detail ('{0} output(s), {1} microphone(s)' -f $outputs.Count, $inputs.Count)
 }
@@ -2403,7 +2411,7 @@ function Test-LCUsb {
     Start-LCSection 'USB' 'USB PORTS'
     $controllers = @(Get-LCCim Win32_USBController)
     if ($controllers.Count -eq 0) {
-        Add-LCCheck ERROR 'No USB controller detected' 'Windows does not list any USB controller'
+        Add-LCMissing 'No USB controller detected' 'Windows does not list any USB controller'
         Complete-LCSection -Detail 'no controller'
         return
     }
