@@ -1,0 +1,77 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    name: ${{ matrix.os }} / ${{ matrix.shell }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+        shell: [powershell, pwsh]
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Syntax check
+        run: |
+          $errors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path .\LaptopCheck.ps1), [ref]$null, [ref]$errors)
+          if ($errors) { $errors | Format-List; throw 'LaptopCheck.ps1 has syntax errors.' }
+          if (Select-String -Path .\LaptopCheck.ps1 -Pattern '[^\x00-\x7F]') { throw 'LaptopCheck.ps1 must stay ASCII only.' }
+
+      - name: Standard check
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP 'standard.txt'
+          $r = .\LaptopCheck.ps1 -Unattended -HideKey -PassThru -CpuSeconds 15 -ReportPath $report
+          $r.Sections | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+          if (-not $r) { throw 'No result object.' }
+          if ($r.Sections.Count -ne 13) { throw "Expected 13 sections, got $($r.Sections.Count)." }
+          if (-not (Test-Path $report)) { throw 'The report was not saved.' }
+          $by = @{}
+          foreach ($s in $r.Sections) { $by[$s.Name] = $s }
+          if ($by.Processor.Details -ne 'stress test passed') { throw "Processor: $($by.Processor.Details)" }
+          if ($by.Memory.Details -notmatch ' tested, 0 errors$') { throw "Memory: $($by.Memory.Details)" }
+          if ($by.Storage.Errors -ne 0) { throw 'Storage reported an error.' }
+          $text = Get-Content -Raw $report
+          foreach ($needle in 'Stress test passed', 'Memory test passed', 'Read/write test passed', 'Sequential read', 'OVERALL HEALTH') {
+            if ($text -notmatch [regex]::Escape($needle)) { throw "The report does not contain '$needle'." }
+          }
+          if ($text -match 'Test stopped unexpectedly') { throw 'A test stopped unexpectedly.' }
+
+      - name: Full check with surface scan
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP 'full.txt'
+          $r = .\LaptopCheck.ps1 -Full -Unattended -HideKey -PassThru -CpuSeconds 10 -ScanMinutes 1 -ReportPath $report
+          $r.Sections | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+          $text = Get-Content -Raw $report
+          if ($text -notmatch 'Surface scan') { throw 'The surface scan did not run.' }
+          if ($text -match 'Surface scan.*could not run') { throw 'The surface scan could not run.' }
+          if ($text -match 'Test stopped unexpectedly') { throw 'A test stopped unexpectedly.' }
+
+      - name: One-line form (Invoke-Expression)
+        run: |
+          $before = Get-Date
+          Get-Content -Raw .\LaptopCheck.ps1 | Invoke-Expression 6>$null
+          $desktop = [Environment]::GetFolderPath('Desktop')
+          $saved = Get-ChildItem -Path $desktop, $env:TEMP -Filter 'LaptopCheck-*.txt' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -ge $before -and $_.Name -notmatch 'WindowsKey' }
+          if (-not $saved) { throw 'The one-line form did not save a report.' }
+          Select-String -Path $saved[0].FullName -Pattern 'OVERALL HEALTH', 'Result:' | ForEach-Object { $_.Line } | Write-Host
+          if (-not (Select-String -Path $saved[0].FullName -Pattern 'OVERALL HEALTH')) { throw 'The report is incomplete.' }
+          if (Select-String -Path $saved[0].FullName -Pattern 'Test stopped unexpectedly') { throw 'A test stopped unexpectedly.' }
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports-${{ matrix.os }}-${{ matrix.shell }}
+          path: ${{ runner.temp }}/*.txt
+          if-no-files-found: ignore
